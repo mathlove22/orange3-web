@@ -512,14 +512,15 @@ export const CorpusWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUpdate
             onChange={(e) => {
               if (e.target.value !== '__custom__') {
                 const ds = textDatasets.find((d) => d.id === e.target.value);
+                const loaded = ds ? ds.load() : null;
                 onUpdateSettings({
                   sourceMode: 'builtin',
                   datasetId: e.target.value,
                   fileName: ds?.name || e.target.value,
-                  language: e.target.value === 'korean-poems' ? 'Korean' : 'English',
+                  language: loaded?.language || (e.target.value.startsWith('korean-') ? 'Korean' : 'English'),
                   customTable: null,
-                  usedTextCols: e.target.value === 'korean-poems' ? ['content'] : ['text'],
-                  titleCol: 'title',
+                  usedTextCols: loaded?.textColumns || (e.target.value.startsWith('korean-') ? ['content'] : ['text']),
+                  titleCol: loaded?.titleColumn || 'title',
                 });
               }
             }}
