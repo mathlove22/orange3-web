@@ -9,7 +9,7 @@ import {
   OrangeNodeData,
   TrainedModel,
 } from '../types/orange';
-import { cloneDataTable, loadBuiltinDataset } from '../datasets';
+import { cloneDataTable, loadBuiltinDataset, loadBuiltinDatasetAsync } from '../datasets';
 import {
   applyDataSampler,
   applyDiscretize,
@@ -144,7 +144,7 @@ export async function executeWorkflowGraph(
           let tbl: DataTable | null = s.customTable
             ? cloneDataTable(s.customTable)
             : s.datasetId
-            ? loadBuiltinDataset(s.datasetId)
+            ? await loadBuiltinDatasetAsync(s.datasetId)
             : null;
           if (tbl) {
             tbl = applyColumnOverrides(tbl, s.columnOverrides);
@@ -160,7 +160,7 @@ export async function executeWorkflowGraph(
         }
 
         case 'datasets': {
-          const tbl = loadBuiltinDataset(s.datasetId || 'iris');
+          const tbl = await loadBuiltinDatasetAsync(s.datasetId || 'iris');
           out.outputs['Data'] = tbl;
           out.outputSummary = formatCountShort(tbl.rows.length);
           break;
@@ -638,12 +638,16 @@ export async function executeWorkflowGraph(
         case 'corpus': {
           let tbl: DataTable | null = s.customTable
             ? cloneDataTable(s.customTable)
-            : loadBuiltinDataset(s.datasetId || 'korean-poems');
+            : await loadBuiltinDatasetAsync(s.datasetId || 'grimm-tales-selected');
           if (tbl) {
             tbl.isCorpus = true;
             tbl.language = s.language || tbl.language || 'Korean';
-            if (s.titleCol) tbl.titleColumn = s.titleCol;
-            if (s.usedTextCols && s.usedTextCols.length > 0) tbl.textColumns = s.usedTextCols;
+            if (s.titleCol !== undefined && tbl.columns.some((c) => c.name === s.titleCol)) {
+              tbl.titleColumn = s.titleCol;
+            }
+            if (s.usedTextCols && s.usedTextCols.length > 0 && s.usedTextCols.some((tc: string) => tbl!.columns.some((c) => c.name === tc))) {
+              tbl.textColumns = s.usedTextCols;
+            }
             out.outputs['Corpus'] = tbl;
             out.outputSummary = formatCountShort(tbl.rows.length);
           }

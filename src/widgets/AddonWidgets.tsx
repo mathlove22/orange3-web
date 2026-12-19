@@ -512,15 +512,15 @@ export const CorpusWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUpdate
             onChange={(e) => {
               if (e.target.value !== '__custom__') {
                 const ds = textDatasets.find((d) => d.id === e.target.value);
-                const loaded = ds ? ds.load() : null;
+                const fallbackLoaded = ds && !ds.publicCorpusFile ? ds.load() : null;
                 onUpdateSettings({
                   sourceMode: 'builtin',
                   datasetId: e.target.value,
                   fileName: ds?.name || e.target.value,
-                  language: loaded?.language || (e.target.value.startsWith('korean-') ? 'Korean' : 'English'),
+                  language: ds?.defaultLanguage || fallbackLoaded?.language || (e.target.value.startsWith('korean-') ? 'Korean' : 'English'),
                   customTable: null,
-                  usedTextCols: loaded?.textColumns || (e.target.value.startsWith('korean-') ? ['content'] : ['text']),
-                  titleCol: loaded?.titleColumn || 'title',
+                  usedTextCols: ds?.defaultTextCols || fallbackLoaded?.textColumns || (e.target.value.startsWith('korean-') ? ['content'] : ['text']),
+                  titleCol: ds?.defaultTitleCol ?? fallbackLoaded?.titleColumn ?? 'title',
                 });
               }
             }}
@@ -644,7 +644,12 @@ export const CorpusViewerWidget: React.FC<WidgetProps> = ({ nodeId, settings, on
       <div className="flex-1 bg-white p-4 overflow-y-auto">
         {activeDoc ? (
           <div className="space-y-2.5">
-            <h3 className="text-[14px] font-bold text-[#222] border-b border-[#E5E5E5] pb-1.5">{activeDoc.title}</h3>
+            <div className="border-b border-[#E5E5E5] pb-1.5 flex items-baseline justify-between gap-2">
+              <h3 className="text-[14px] font-bold text-[#222]">{activeDoc.title}</h3>
+              <span className="text-[10.5px] text-[#777] font-mono shrink-0">
+                {activeDoc.text.length.toLocaleString()} chars · {activeDoc.text.split(/\s+/).filter(Boolean).length.toLocaleString()} words
+              </span>
+            </div>
             <div className="text-[12.5px] leading-relaxed text-[#333] whitespace-pre-wrap">{activeDoc.text}</div>
           </div>
         ) : (

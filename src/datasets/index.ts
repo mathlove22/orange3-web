@@ -35,6 +35,11 @@ export interface BuiltinDatasetEntry {
   target: string;
   description: string;
   descriptionKo: string;
+  /** Optional lazy-loaded file inside public/corpora/ (exact official Orange3 .tab full-text corpora) */
+  publicCorpusFile?: string;
+  defaultLanguage?: string;
+  defaultTitleCol?: string;
+  defaultTextCols?: string[];
   load: () => DataTable;
 }
 
@@ -115,7 +120,57 @@ export const BUILTIN_DATASETS: BuiltinDatasetEntry[] = [
     load: createWineDataset,
   },
 
-  // Built-in Text Corpora (Orange3 Text Mining defaults + expanded Korean & English corpora)
+  // Official Orange3 Text FULL-TEXT public-domain corpora (loaded on demand from public/corpora/*.tab)
+  {
+    id: 'grimm-tales-selected',
+    name: 'grimm-tales-selected.tab',
+    titleKo: '★ 그림 형제 동화 전문 44편 (Orange3 원본)',
+    group: 'text',
+    instances: 44,
+    variables: 6,
+    target: 'ATU Topic (Full Text)',
+    description: 'Official Orange3 Text corpus: 44 full-length Grimm fairy tales (avg 7,450 chars/tale, 320 KB).',
+    descriptionKo: '오렌지3 공식 내장 동화 전문! 그림 형제 동화 44편 전체 본문 (평균 7,451자/편, 320 KB).',
+    publicCorpusFile: 'grimm-tales-selected.tab',
+    defaultLanguage: 'English',
+    defaultTitleCol: 'Title',
+    defaultTextCols: ['Content'],
+    load: createFablesCorpus,
+  },
+  {
+    id: 'book-excerpts-full',
+    name: 'book-excerpts.tab',
+    titleKo: '★ 영문 도서 발췌 전문 140편 (Orange3 원본)',
+    group: 'text',
+    instances: 140,
+    variables: 2,
+    target: 'Category (Full Text)',
+    description: 'Official Orange3 Text corpus: 140 full book excerpts (Children vs Adult, avg 4,700 chars/doc, 645 KB).',
+    descriptionKo: '오렌지3 공식 내장 코퍼스! 어린이/성인 도서 발췌 전문 140편 (평균 4,716자/편, 645 KB).',
+    publicCorpusFile: 'book-excerpts.tab',
+    defaultLanguage: 'English',
+    defaultTitleCol: '',
+    defaultTextCols: ['Text'],
+    load: createBookExcerptsCorpus,
+  },
+  {
+    id: 'andersen-tales',
+    name: 'andersen.tab',
+    titleKo: '★ 안데르센 동화 전문 3편 (Orange3 원본)',
+    group: 'text',
+    instances: 3,
+    variables: 2,
+    target: 'None (Full Text)',
+    description: 'Official Orange3 Text corpus: 3 full-length Hans Christian Andersen stories (avg 18,550 chars/story).',
+    descriptionKo: '오렌지3 공식 내장 안데르센 동화 전문 3편 (평균 18,557자/편, 54 KB).',
+    publicCorpusFile: 'andersen.tab',
+    defaultLanguage: 'English',
+    defaultTitleCol: 'Title',
+    defaultTextCols: ['Content'],
+    load: createFablesCorpus,
+  },
+
+  // Built-in Korean & English multi-sentence corpora (available instantly even offline)
   {
     id: 'korean-poems',
     name: 'korean-poems-sample.csv',
@@ -264,10 +319,42 @@ export const BUILTIN_DATASETS: BuiltinDatasetEntry[] = [
   },
 ];
 
+const externalCorpusCache = new Map<string, DataTable>();
+
 export function loadBuiltinDataset(id: string): DataTable {
   const found = BUILTIN_DATASETS.find((d) => d.id === id);
   if (!found) return createIrisDataset();
+  if (found.publicCorpusFile && externalCorpusCache.has(found.publicCorpusFile)) {
+    return cloneDataTable(externalCorpusCache.get(found.publicCorpusFile)!);
+  }
   return cloneDataTable(found.load());
+}
+
+/** Load built-in dataset, transparently fetching full-text public/corpora/*.tab files on demand */
+export async function loadBuiltinDatasetAsync(id: string): Promise<DataTable> {
+  const found = BUILTIN_DATASETS.find((d) => d.id === id);
+  if (!found) return createIrisDataset();
+  if (!found.publicCorpusFile) return cloneDataTable(found.load());
+
+  const cached = externalCorpusCache.get(found.publicCorpusFile);
+  if (cached) return cloneDataTable(cached);
+
+  const base = (import.meta.env.BASE_URL as string) || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const url = `${normalizedBase}corpora/${found.publicCorpusFile}`;
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    // Graceful fallback if offline
+    return cloneDataTable(found.load());
+  }
+  const text = await resp.text();
+  const parsed = parseTextTable(text, found.name);
+  parsed.isCorpus = true;
+  if (found.defaultLanguage) parsed.language = found.defaultLanguage;
+  if (found.defaultTitleCol) parsed.titleColumn = found.defaultTitleCol;
+  if (found.defaultTextCols && found.defaultTextCols.length > 0) parsed.textColumns = found.defaultTextCols;
+  externalCorpusCache.set(found.publicCorpusFile, parsed);
+  return cloneDataTable(parsed);
 }
 
 export function cloneDataTable(table: DataTable): DataTable {
@@ -360,6 +447,7 @@ export function parseTextTable(text: string, filename: string): DataTable {
         const dataLines = lines.slice(3).filter((l) => l.trim() !== '');
         const rows: DataRow[] = [];
         const distinctSets = names.map(() => new Set<string>());
+        const textCols: string[] = [];
         const columns: ColumnDef[] = names.map((name, idx) => {
           const tCode = typesLine[idx] || '';
           const rCode = rolesLine[idx] || '';
@@ -368,10 +456,14 @@ export function parseTextTable(text: string, filename: string): DataTable {
           else if (tCode === 's' || tCode === 'string') type = 'text';
           else if (tCode === 't' || tCode === 'time') type = 'datetime';
 
-          let role: ColumnRole = 'feature';
+          let role: ColumnRole = type === 'text' ? 'meta' : 'feature';
           if (rCode.includes('class') || rCode === 'y') role = 'target';
           else if (rCode.includes('meta') || rCode === 'm') role = 'meta';
           else if (rCode.includes('ignore') || rCode === 'i') role = 'skip';
+          if (rCode.includes('include=true')) {
+            textCols.push(name);
+            role = 'meta';
+          }
           return { name, type, role };
         });
 
@@ -395,7 +487,15 @@ export function parseTextTable(text: string, filename: string): DataTable {
         columns.forEach((col, idx) => {
           if (col.type === 'categorical') col.values = Array.from(distinctSets[idx]).sort();
         });
-        return { name: filename, columns, rows };
+        const titleCol = columns.find((c) => /^title$/i.test(c.name))?.name;
+        return {
+          name: filename,
+          columns,
+          rows,
+          isCorpus: textCols.length > 0 ? true : undefined,
+          textColumns: textCols.length > 0 ? textCols : undefined,
+          titleColumn: titleCol,
+        };
       }
     }
   }
