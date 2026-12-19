@@ -179,7 +179,7 @@ export const EXAMPLE_WORKFLOWS: ExampleWorkflow[] = [
       mkNode('t2', 'corpus-viewer', 250, 65, 'Corpus Viewer'),
       mkNode('t3', 'preprocess-text', 250, 220, 'Preprocess Text', { language: 'Korean', removeStopwords: true, stripKoParticles: true }),
       mkNode('t4', 'bag-of-words', 450, 220, 'Bag of Words', { tfType: 'count', dfType: 'smooth', regType: 'l2' }),
-      mkNode('t5', 'word-cloud', 650, 145, 'Word Cloud', { colorWords: true, weightMode: 'auto' }),
+      mkNode('t5', 'word-cloud', 650, 145, 'Word Cloud', { colorWords: true }),
       mkNode('t6', 'data-table', 650, 295, 'Data Table'),
     ],
     edges: [
@@ -208,7 +208,7 @@ export const EXAMPLE_WORKFLOWS: ExampleWorkflow[] = [
       mkNode('gt2', 'corpus-viewer', 255, 65, 'Corpus Viewer'),
       mkNode('gt3', 'preprocess-text', 255, 225, 'Preprocess Text', { language: 'English', removeStopwords: true, stripKoParticles: false }),
       mkNode('gt4', 'bag-of-words', 460, 225, 'Bag of Words', { tfType: 'count', dfType: 'smooth', regType: 'l2' }),
-      mkNode('gt5', 'word-cloud', 665, 145, 'Word Cloud', { colorWords: true, weightMode: 'auto' }),
+      mkNode('gt5', 'word-cloud', 665, 145, 'Word Cloud', { colorWords: true }),
       mkNode('gt6', 'data-table', 665, 295, 'Data Table'),
     ],
     edges: [

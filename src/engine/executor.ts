@@ -683,20 +683,28 @@ export async function executeWorkflowGraph(
             out.inputSummary = formatCountShort(firstData.rows.length);
             const processed = preprocessCorpus(firstData, {
               lowercase: s.lowercase !== false,
+              removeAccents: !!s.removeAccents,
+              parseHtml: !!s.parseHtml,
               removeUrls: s.removeUrls !== false,
               removeNumbers: s.removeNumbers !== false,
               stripKoParticles: !!s.stripKoParticles,
+              normalization: s.normalization || (s.stripKoParticles ? 'korean' : 'none'),
               tokenizer: s.tokenizer || 'word',
               regexpPattern: s.regexpPattern || '[가-힣a-zA-Z]+',
               removeStopwords: s.removeStopwords !== false,
               language: s.language || 'Korean',
               customStopwords: s.customStopwords || '',
               uploadedStopwords: s.uploadedStopwords || [],
+              filterRegexp: s.filterRegexp || '',
               minWordLength: s.minWordLength ?? 1,
               minDocFreq: s.minDocFreq ?? 1,
+              maxDocFreqPct: s.maxDocFreqPct ?? 100,
+              ngramMin: s.ngramMin ?? 1,
+              ngramMax: s.ngramMax ?? 1,
               maxTokens: s.maxTokens ?? 200,
             });
             out.outputs['Corpus'] = processed;
+            out.outputs['_textStats'] = (processed as any)._textStats;
             out.outputSummary = formatCountShort(processed.rows.length);
           }
           break;
@@ -721,7 +729,7 @@ export async function executeWorkflowGraph(
         case 'word-cloud': {
           if (firstData) {
             out.inputSummary = formatCountShort(firstData.rows.length);
-            const freqs = computeWordFrequencies(firstData, s.weightMode || 'auto');
+            const freqs = computeWordFrequencies(firstData);
             out.outputs['_wordFreqs'] = freqs;
             if (s.selectedWord) {
               const found = freqs.find((f) => f.word === s.selectedWord);

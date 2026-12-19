@@ -660,11 +660,16 @@ export const CorpusViewerWidget: React.FC<WidgetProps> = ({ nodeId, settings, on
   );
 };
 
-/* ==================== 7. PREPROCESS TEXT (Full stopwords-iso 6 languages + custom .txt!) ==================== */
-export const PreprocessTextWidget: React.FC<WidgetProps> = ({ settings, onUpdateSettings }) => {
+/* ==================== 7. PREPROCESS TEXT (Full Orange3 Text Pipeline!) ==================== */
+export const PreprocessTextWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUpdateSettings }) => {
+  const { runtime } = useOrangeStore();
   const stopFileRef = useRef<HTMLInputElement>(null);
   const lang = (settings.language || 'Korean') as StopwordLang;
   const uploadedCount = (settings.uploadedStopwords || []).length;
+  const normMode = (settings.normalization || (settings.stripKoParticles ? 'korean' : 'none')) as 'none' | 'porter' | 'korean';
+  const stats = runtime[nodeId]?.outputs?.['_textStats'] as
+    | { docs: number; totalTokens: number; uniqueTypes: number; sampleTokens: string[] }
+    | undefined;
 
   const handleStopwordsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -678,126 +683,264 @@ export const PreprocessTextWidget: React.FC<WidgetProps> = ({ settings, onUpdate
     e.target.value = '';
   };
 
+  // Build ordered active steps summary (mirrors real Orange3 right-side pipeline list)
+  const activeSteps: string[] = [];
+  if (settings.parseHtml) activeSteps.push('Parse HTML');
+  if (settings.removeUrls !== false) activeSteps.push('Remove URLs');
+  if (settings.removeAccents) activeSteps.push('Remove accents');
+  if (settings.lowercase !== false) activeSteps.push('Lowercase');
+  if (settings.removeNumbers !== false) activeSteps.push('Remove numbers');
+  activeSteps.push(`Tokenize: ${settings.tokenizer || 'word'}`);
+  if (normMode === 'porter') activeSteps.push('Normalize: Porter Stemmer');
+  else if (normMode === 'korean') activeSteps.push('Normalize: 한국어 조사 제거');
+  if (settings.removeStopwords !== false && lang !== 'None') activeSteps.push(`Stopwords: ${lang}`);
+  if (uploadedCount > 0) activeSteps.push(`Stopwords file (${uploadedCount})`);
+  if (settings.filterRegexp) activeSteps.push(`Filter Regexp`);
+  if ((settings.ngramMax ?? 1) > 1) activeSteps.push(`N-grams: ${settings.ngramMin ?? 1}–${settings.ngramMax ?? 1}`);
+  if ((settings.minDocFreq ?? 1) > 1 || (settings.maxDocFreqPct ?? 100) < 100) {
+    activeSteps.push(`DF: ${settings.minDocFreq ?? 1} .. ${settings.maxDocFreqPct ?? 100}%`);
+  }
+  if ((settings.maxTokens ?? 200) > 0) activeSteps.push(`Top ${settings.maxTokens ?? 200} tokens`);
+
   return (
-    <div className="p-3 space-y-2.5 text-[11.5px] overflow-y-auto h-full">
+    <div className="flex h-full min-h-0 text-[11px]">
       <input ref={stopFileRef} type="file" accept=".txt,.csv" className="hidden" onChange={handleStopwordsFile} />
 
-      <div className="orange-groupbox space-y-1.5">
-        <div className="orange-groupbox-title">Transformation</div>
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input type="checkbox" checked={settings.lowercase !== false} onChange={(e) => onUpdateSettings({ lowercase: e.target.checked })} />
-          <span>Lowercase</span>
-        </label>
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input type="checkbox" checked={settings.removeUrls !== false} onChange={(e) => onUpdateSettings({ removeUrls: e.target.checked })} />
-          <span>Remove URLs</span>
-        </label>
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input type="checkbox" checked={settings.removeNumbers !== false} onChange={(e) => onUpdateSettings({ removeNumbers: e.target.checked })} />
-          <span>Remove numbers</span>
-        </label>
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input type="checkbox" checked={!!settings.stripKoParticles} onChange={(e) => onUpdateSettings({ stripKoParticles: e.target.checked })} />
-          <span>Strip Korean particles (한국어 조사 제거: 은/는/이/가/을/를/의 등)</span>
-        </label>
-      </div>
-
-      <div className="orange-groupbox space-y-1.5">
-        <div className="orange-groupbox-title">Tokenization</div>
-        {[
-          ['word', 'Regexp words ([가-힣a-zA-Z]+)'],
-          ['whitespace', 'Whitespace'],
-          ['regexp', 'Custom Regexp'],
-        ].map(([id, label]) => (
-          <label key={id} className="flex items-center gap-2 cursor-pointer">
-            <input type="radio" checked={(settings.tokenizer || 'word') === id} onChange={() => onUpdateSettings({ tokenizer: id })} />
-            <span>{label}</span>
-          </label>
-        ))}
-        {settings.tokenizer === 'regexp' && (
-          <input
-            className="orange-input w-full font-mono"
-            value={settings.regexpPattern || '[가-힣a-zA-Z]+'}
-            onChange={(e) => onUpdateSettings({ regexpPattern: e.target.value })}
-          />
-        )}
-      </div>
-
-      <div className="orange-groupbox space-y-2">
-        <div className="orange-groupbox-title">Filtering — Stopwords Dictionary (불용어 사전)</div>
-        <div className="flex items-center justify-between gap-2">
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input type="checkbox" checked={settings.removeStopwords !== false} onChange={(e) => onUpdateSettings({ removeStopwords: e.target.checked })} />
-            <span>Built-in Stopwords:</span>
-          </label>
-          <select
-            className="orange-input w-56"
-            value={lang}
-            onChange={(e) => onUpdateSettings({ language: e.target.value })}
-          >
-            {(Object.keys(STOPWORD_COUNTS) as StopwordLang[]).map((k) => (
-              <option key={k} value={k}>
-                {k} ({STOPWORD_COUNTS[k].toLocaleString()} words)
-              </option>
+      {/* Left: Authentic Orange3 Preprocessor Categories */}
+      <div className="w-[215px] shrink-0 p-2 border-r border-[#CCCCCC] bg-[#ECECEC] overflow-y-auto space-y-2">
+        <div className="orange-groupbox">
+          <div className="orange-groupbox-title">Applied Pipeline</div>
+          <ol className="space-y-1 text-[10.5px] text-[#333] list-decimal list-inside">
+            {activeSteps.map((st, i) => (
+              <li key={i} className="truncate bg-white px-1.5 py-0.5 rounded-xs border border-[#DCDCDC]">
+                {st}
+              </li>
             ))}
-          </select>
+          </ol>
         </div>
 
-        {/* Orange3 Custom .txt Stopwords File Upload */}
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-[#555] shrink-0">Stopwords file (.txt):</span>
-          <input
-            className="orange-input flex-1 text-[11px]"
-            readOnly
-            placeholder="None (stopwords-ko.txt 등 추가 가능)"
-            value={settings.uploadedFileName ? `${settings.uploadedFileName} (${uploadedCount} words)` : ''}
-          />
-          <button className="orange-btn flex items-center gap-1" onClick={() => stopFileRef.current?.click()}>
-            <Upload size={11} /> Browse...
-          </button>
-          {uploadedCount > 0 && (
-            <button
-              className="orange-btn px-1.5"
-              onClick={() => onUpdateSettings({ uploadedStopwords: [], uploadedFileName: '' })}
-              title="Clear uploaded stopwords"
-            >
-              ×
-            </button>
+        <div className="orange-groupbox space-y-1 text-[10.5px]">
+          <div className="orange-groupbox-title">Output Stats</div>
+          {stats ? (
+            <>
+              <div className="flex justify-between"><span>Documents:</span><strong>{stats.docs.toLocaleString()}</strong></div>
+              <div className="flex justify-between"><span>Tokens:</span><strong>{stats.totalTokens.toLocaleString()}</strong></div>
+              <div className="flex justify-between"><span>Unique types:</span><strong>{stats.uniqueTypes.toLocaleString()}</strong></div>
+              <div className="pt-1 border-t border-[#DCDCDC]">
+                <div className="text-[#666] mb-1">Sample tokens (doc #1):</div>
+                <div className="flex flex-wrap gap-1">
+                  {stats.sampleTokens.map((tk, i) => (
+                    <span key={i} className="px-1.5 py-0.5 bg-white border border-[#D4D4D4] rounded-xs text-[10px]">
+                      {tk}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="text-[#777]">Connect Corpus widget</div>
+          )}
+        </div>
+      </div>
+
+      {/* Right: Detailed Orange3 Preprocessor Settings */}
+      <div className="flex-1 p-2.5 overflow-y-auto space-y-2.5 bg-[#F4F4F4]">
+        {/* 1. Transformation */}
+        <div className="orange-groupbox">
+          <div className="orange-groupbox-title">Transformation</div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={settings.lowercase !== false} onChange={(e) => onUpdateSettings({ lowercase: e.target.checked })} />
+              <span>Lowercase</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={!!settings.removeAccents} onChange={(e) => onUpdateSettings({ removeAccents: e.target.checked })} />
+              <span>Remove accents</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={!!settings.parseHtml} onChange={(e) => onUpdateSettings({ parseHtml: e.target.checked })} />
+              <span>Parse html</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={settings.removeUrls !== false} onChange={(e) => onUpdateSettings({ removeUrls: e.target.checked })} />
+              <span>Remove URLs</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={settings.removeNumbers !== false} onChange={(e) => onUpdateSettings({ removeNumbers: e.target.checked })} />
+              <span>Remove numbers</span>
+            </label>
+          </div>
+        </div>
+
+        {/* 2. Tokenization */}
+        <div className="orange-groupbox space-y-1">
+          <div className="orange-groupbox-title">Tokenization</div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+            {[
+              ['word', 'Regexp words'],
+              ['word_punct', 'Word & Punctuation'],
+              ['whitespace', 'Whitespace'],
+              ['regexp', 'Custom Regexp'],
+            ].map(([id, label]) => (
+              <label key={id} className="flex items-center gap-1.5 cursor-pointer">
+                <input type="radio" checked={(settings.tokenizer || 'word') === id} onChange={() => onUpdateSettings({ tokenizer: id })} />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+          {settings.tokenizer === 'regexp' && (
+            <input
+              className="orange-input w-full font-mono mt-1"
+              value={settings.regexpPattern || '[가-힣a-zA-Z]+'}
+              onChange={(e) => onUpdateSettings({ regexpPattern: e.target.value })}
+            />
           )}
         </div>
 
-        <div>
-          <div className="text-[11px] text-[#555] mb-1">Additional custom stopwords (comma/space separated):</div>
-          <input
-            className="orange-input w-full"
-            placeholder="예: 오늘도, 어느, 다시"
-            value={settings.customStopwords || ''}
-            onChange={(e) => onUpdateSettings({ customStopwords: e.target.value })}
-          />
+        {/* 3. Normalization & N-grams */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="orange-groupbox space-y-1">
+            <div className="orange-groupbox-title">Normalization</div>
+            {[
+              ['none', 'None'],
+              ['porter', 'Porter Stemmer (EN)'],
+              ['korean', '한국어 조사 제거 (KO)'],
+            ].map(([id, label]) => (
+              <label key={id} className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  checked={normMode === id}
+                  onChange={() => onUpdateSettings({ normalization: id, stripKoParticles: id === 'korean' })}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+
+          <div className="orange-groupbox space-y-1.5">
+            <div className="orange-groupbox-title">N-grams Range</div>
+            <div className="flex items-center justify-between gap-1">
+              <span>Range:</span>
+              <select
+                className="orange-input flex-1"
+                value={`${settings.ngramMin ?? 1}-${settings.ngramMax ?? 1}`}
+                onChange={(e) => {
+                  const [mn, mx] = e.target.value.split('-').map(Number);
+                  onUpdateSettings({ ngramMin: mn, ngramMax: mx });
+                }}
+              >
+                <option value="1-1">1–1 (Unigrams)</option>
+                <option value="1-2">1–2 (Uni + Bigrams)</option>
+                <option value="2-2">2–2 (Bigrams only)</option>
+                <option value="1-3">1–3 (Up to Trigrams)</option>
+              </select>
+            </div>
+            <div className="text-[10px] text-[#666]">
+              연속된 단어 묶음(구문)을 하나의 토큰으로 추출합니다.
+            </div>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 pt-0.5">
-          <div className="flex items-center justify-between">
-            <span>Min word length:</span>
-            <input
-              type="number"
-              min={1}
-              max={10}
-              className="orange-input w-14"
-              value={settings.minWordLength ?? 1}
-              onChange={(e) => onUpdateSettings({ minWordLength: Math.max(1, Number(e.target.value)) })}
-            />
+        {/* 4. Filtering */}
+        <div className="orange-groupbox space-y-2">
+          <div className="orange-groupbox-title">Filtering</div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={settings.removeStopwords !== false} onChange={(e) => onUpdateSettings({ removeStopwords: e.target.checked })} />
+              <span>Stopwords:</span>
+            </label>
+            <select
+              className="orange-input flex-1"
+              value={lang}
+              onChange={(e) => onUpdateSettings({ language: e.target.value })}
+            >
+              {(Object.keys(STOPWORD_COUNTS) as StopwordLang[]).map((k) => (
+                <option key={k} value={k}>
+                  {k} ({STOPWORD_COUNTS[k].toLocaleString()} words)
+                </option>
+              ))}
+            </select>
           </div>
-          <div className="flex items-center justify-between">
-            <span>Min doc freq (DF):</span>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10.5px] text-[#555] shrink-0">File (.txt):</span>
             <input
-              type="number"
-              min={1}
-              max={20}
-              className="orange-input w-14"
-              value={settings.minDocFreq ?? 1}
-              onChange={(e) => onUpdateSettings({ minDocFreq: Math.max(1, Number(e.target.value)) })}
+              className="orange-input flex-1 text-[10.5px]"
+              readOnly
+              placeholder="None (stopwords-ko.txt 등)"
+              value={settings.uploadedFileName ? `${settings.uploadedFileName} (${uploadedCount})` : ''}
             />
+            <button className="orange-btn flex items-center gap-1" onClick={() => stopFileRef.current?.click()}>
+              <Upload size={11} /> Browse...
+            </button>
+            {uploadedCount > 0 && (
+              <button
+                className="orange-btn px-1.5"
+                onClick={() => onUpdateSettings({ uploadedStopwords: [], uploadedFileName: '' })}
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <div className="text-[10.5px] text-[#555] mb-0.5">Custom stopwords:</div>
+              <input
+                className="orange-input w-full"
+                placeholder="예: said, little, 오늘도"
+                value={settings.customStopwords || ''}
+                onChange={(e) => onUpdateSettings({ customStopwords: e.target.value })}
+              />
+            </div>
+            <div>
+              <div className="text-[10.5px] text-[#555] mb-0.5">Exclude Regexp:</div>
+              <input
+                className="orange-input w-full font-mono"
+                placeholder="예: \.|\,|!|\?"
+                value={settings.filterRegexp || ''}
+                onChange={(e) => onUpdateSettings({ filterRegexp: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2 pt-0.5">
+            <div>
+              <div className="text-[10px] text-[#555]">Min length</div>
+              <input
+                type="number" min={1} max={10}
+                className="orange-input w-full"
+                value={settings.minWordLength ?? 1}
+                onChange={(e) => onUpdateSettings({ minWordLength: Math.max(1, Number(e.target.value)) })}
+              />
+            </div>
+            <div>
+              <div className="text-[10px] text-[#555]">Min DF (docs)</div>
+              <input
+                type="number" min={1} max={100}
+                className="orange-input w-full"
+                value={settings.minDocFreq ?? 1}
+                onChange={(e) => onUpdateSettings({ minDocFreq: Math.max(1, Number(e.target.value)) })}
+              />
+            </div>
+            <div>
+              <div className="text-[10px] text-[#555]">Max DF (%)</div>
+              <input
+                type="number" min={10} max={100}
+                className="orange-input w-full"
+                value={settings.maxDocFreqPct ?? 100}
+                onChange={(e) => onUpdateSettings({ maxDocFreqPct: Math.min(100, Math.max(10, Number(e.target.value))) })}
+              />
+            </div>
+            <div>
+              <div className="text-[10px] text-[#555]">Most freq. N</div>
+              <input
+                type="number" min={0} max={5000} step={50}
+                className="orange-input w-full"
+                value={settings.maxTokens ?? 200}
+                onChange={(e) => onUpdateSettings({ maxTokens: Math.max(0, Number(e.target.value)) })}
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -895,7 +1038,7 @@ export const BagOfWordsWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUp
   );
 };
 
-/* ==================== 8. WORD CLOUD (Textbook p.81 + TF-IDF Support!) ==================== */
+/* ==================== 8. WORD CLOUD (Authentic Orange3 UI + Zero-Overlap Real MeasureText Layout!) ==================== */
 export const WordCloudWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUpdateSettings }) => {
   const { runtime, language } = useOrangeStore();
   const freqs = runtime[nodeId]?.outputs?.['_wordFreqs'] as WordFreqItem[] | undefined;
@@ -904,69 +1047,93 @@ export const WordCloudWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUpd
     return <div className="p-6 text-center text-[#777]">{t(language, 'noData')}</div>;
   }
 
-  const maxWords = settings.maxWords ?? 80;
+  const maxWords = settings.maxWords ?? 120;
   const shown = freqs.slice(0, maxWords);
   const maxW = Math.max(0.001, shown[0]?.weight || 1);
   const minW = Math.min(...shown.map((f) => f.weight));
   const isFloatWeight = shown.some((f) => !Number.isInteger(f.weight));
 
-  // Spiral center-out layout so highest-weight words sit boldly in the center like Orange3 Word Cloud!
+  // Real font measurement + dense Archimedean spiral collision packer (ZERO overlapping fallback!)
   const placed = useMemo(() => {
-    const cx = 270, cy = 205;
-    const boxes: { x: number; y: number; w: number; h: number }[] = [];
+    const W = 600;
+    const H = 440;
+    const cx = W / 2;
+    const cy = H / 2;
+    const padX = 3;
+    const padY = 2;
+
+    const measureCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    const mCtx = measureCanvas?.getContext('2d') || null;
+    const fontFamily = '"Segoe UI", "Malgun Gothic", -apple-system, BlinkMacSystemFont, sans-serif';
+
+    const boxes: { x0: number; y0: number; x1: number; y1: number }[] = [];
     const out: { item: WordFreqItem; x: number; y: number; fontSize: number; color: string; rotate: number }[] = [];
 
-    const overlaps = (b: { x: number; y: number; w: number; h: number }) =>
-      boxes.some((o) => !(b.x + b.w < o.x || b.x > o.x + o.w || b.y + b.h < o.y || b.y > o.y + o.h));
+    const overlaps = (b: { x0: number; y0: number; x1: number; y1: number }) => {
+      for (let i = 0; i < boxes.length; i++) {
+        const o = boxes[i];
+        if (b.x1 > o.x0 && b.x0 < o.x1 && b.y1 > o.y0 && b.y0 < o.y1) return true;
+      }
+      return false;
+    };
 
     shown.forEach((item, idx) => {
       const ratio = maxW > minW ? (item.weight - minW) / (maxW - minW) : 1;
-      const fontSize = Math.round(11 + Math.pow(ratio, 0.85) * 34);
-      const estW = item.word.length * fontSize * 0.88 + 8;
-      const estH = fontSize * 1.12;
-      const rotate = settings.tiltWords && idx % 4 === 3 ? -25 : 0;
+      const baseSize = Math.round(10 + Math.pow(ratio, 0.78) * 34);
+      const rotate = settings.tiltWords && idx % 5 === 3 ? -90 : 0;
 
-      let px = cx, py = cy;
-      for (let t = 0; t < 500; t++) {
-        const angle = t * 0.38;
-        const r = 4.2 * angle;
-        const candX = cx + Math.cos(angle) * r * 1.25 - estW / 2;
-        const candY = cy + Math.sin(angle) * r * 0.88 - estH / 2;
-        const box = { x: candX, y: candY, w: estW, h: estH };
-        if (candX > 4 && candX + estW < 536 && candY > 4 && candY + estH < 406 && !overlaps(box)) {
-          boxes.push(box);
-          px = candX + estW / 2;
-          py = candY + estH * 0.78;
-          break;
+      // Try baseSize, and if canvas gets crowded shrink slightly once so more words pack cleanly!
+      const sizesToTry = baseSize >= 13 ? [baseSize, Math.max(9, Math.round(baseSize * 0.78))] : [baseSize];
+      for (const fontSize of sizesToTry) {
+        const weight = fontSize >= 20 ? 700 : 500;
+        if (mCtx) mCtx.font = `${weight} ${fontSize}px ${fontFamily}`;
+        const rawW = mCtx ? mCtx.measureText(item.word).width : item.word.length * fontSize * 0.62;
+        const rawH = fontSize * 0.88;
+        const bw = (rotate === -90 ? rawH : rawW) + padX * 2;
+        const bh = (rotate === -90 ? rawW : rawH) + padY * 2;
+
+        let found = false;
+        const startAngle = (idx * 2.39996) % (Math.PI * 2); // golden-angle jitter for natural cluster look
+        for (let t = 0; t < 2200; t++) {
+          const a = startAngle + t * 0.22;
+          const r = 1.65 * Math.pow(t, 0.72);
+          const mx = cx + Math.cos(a) * r * 1.32;
+          const my = cy + Math.sin(a) * r * 0.96;
+          const box = {
+            x0: mx - bw / 2,
+            y0: my - bh / 2,
+            x1: mx + bw / 2,
+            y1: my + bh / 2,
+          };
+          if (box.x0 < 6 || box.y0 < 6 || box.x1 > W - 6 || box.y1 > H - 6) continue;
+          if (!overlaps(box)) {
+            boxes.push(box);
+            out.push({
+              item,
+              x: mx,
+              y: my + (rotate === 0 ? fontSize * 0.32 : 0),
+              fontSize,
+              color: settings.colorWords !== false ? PALETTE[idx % PALETTE.length] : '#2F2F2F',
+              rotate,
+            });
+            found = true;
+            break;
+          }
         }
+        if (found) break;
       }
-      out.push({
-        item,
-        x: px,
-        y: py,
-        fontSize,
-        color: settings.colorWords !== false ? PALETTE[idx % PALETTE.length] : '#333333',
-        rotate,
-      });
+      // Note: if a word does not fit anywhere without overlap, we cleanly omit it rather than stacking at (cx, cy)!
     });
+
     return out;
   }, [shown, maxW, minW, settings.colorWords, settings.tiltWords]);
 
   return (
     <div className="flex h-full min-h-0 text-[11px]">
-      {/* Left Preferences + Weights Table (Exact Textbook p.81 + TF/TF-IDF toggle!) */}
-      <div className="w-[195px] shrink-0 p-2 border-r border-[#CCCCCC] bg-[#F2F2F2] flex flex-col gap-2">
+      {/* Authentic Orange3 Left Sidebar: Color words, Words tilt, Words & weights (NO TF-IDF selector!) */}
+      <div className="w-[188px] shrink-0 p-2 border-r border-[#CCCCCC] bg-[#F2F2F2] flex flex-col gap-2">
         <div className="orange-groupbox space-y-1.5">
-          <div className="orange-groupbox-title">Word weights</div>
-          <select
-            className="orange-input w-full"
-            value={settings.weightMode || 'auto'}
-            onChange={(e) => onUpdateSettings({ weightMode: e.target.value })}
-          >
-            <option value="auto">Auto (Bag of Words / TF)</option>
-            <option value="count">Word counts (TF)</option>
-            <option value="tfidf">TF-IDF (중요도 가중치)</option>
-          </select>
+          <div className="orange-groupbox-title">Cloud preferences</div>
           <label className="flex items-center gap-1.5 cursor-pointer">
             <input type="checkbox" checked={settings.colorWords !== false} onChange={(e) => onUpdateSettings({ colorWords: e.target.checked })} />
             <span>Color words</span>
@@ -1013,7 +1180,7 @@ export const WordCloudWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUpd
 
       {/* Right Word Cloud Canvas */}
       <div className="flex-1 bg-white p-2 flex items-center justify-center overflow-hidden">
-        <svg viewBox="0 0 540 410" className="w-full h-full select-none">
+        <svg viewBox="0 0 600 440" className="w-full h-full select-none">
           {placed.map((p) => {
             const isSel = settings.selectedWord === p.item.word;
             return (
@@ -1022,15 +1189,16 @@ export const WordCloudWidget: React.FC<WidgetProps> = ({ nodeId, settings, onUpd
                 x={p.x}
                 y={p.y}
                 textAnchor="middle"
+                dominantBaseline={p.rotate === 0 ? 'auto' : 'middle'}
                 fontSize={p.fontSize}
-                fontWeight={p.fontSize > 22 ? 700 : 500}
+                fontWeight={p.fontSize >= 20 ? 700 : 500}
                 fill={isSel ? '#E05A00' : p.color}
                 transform={p.rotate ? `rotate(${p.rotate}, ${p.x}, ${p.y})` : undefined}
                 className="cursor-pointer hover:opacity-75 transition-opacity"
                 onClick={() => onUpdateSettings({ selectedWord: isSel ? null : p.item.word })}
               >
                 {p.item.word}
-                <title>{`${p.item.word}: weight=${p.item.weight} (TF=${p.item.count}, DF=${p.item.df}, IDF=${p.item.idf})`}</title>
+                <title>{`${p.item.word}: weight=${p.item.weight} (TF=${p.item.count}, DF=${p.item.df})`}</title>
               </text>
             );
           })}

@@ -49,20 +49,53 @@ function stripKoreanParticle(token: string): string {
   return token;
 }
 
+/** Lightweight Porter-style English suffix stemmer (classroom-grade normalization) */
+function porterLightStem(word: string): string {
+  if (!/^[a-z]+$/.test(word) || word.length <= 3) return word;
+  let w = word;
+  if (w.endsWith('ies') && w.length > 4) w = w.slice(0, -3) + 'y';
+  else if (w.endsWith('sses')) w = w.slice(0, -2);
+  else if (w.endsWith('s') && !w.endsWith('ss') && w.length > 3) w = w.slice(0, -1);
+
+  if (w.endsWith('ational') && w.length > 8) w = w.slice(0, -7) + 'ate';
+  else if (w.endsWith('tional') && w.length > 7) w = w.slice(0, -2);
+  else if (w.endsWith('ization') && w.length > 8) w = w.slice(0, -5) + 'e';
+  else if (w.endsWith('fulness') && w.length > 8) w = w.slice(0, -4);
+  else if (w.endsWith('iveness') && w.length > 8) w = w.slice(0, -4);
+  else if (w.endsWith('ement') && w.length > 6) w = w.slice(0, -5);
+  else if (w.endsWith('ment') && w.length > 5) w = w.slice(0, -4);
+  else if (w.endsWith('ness') && w.length > 5) w = w.slice(0, -4);
+  else if (w.endsWith('ing') && w.length > 5) w = w.slice(0, -3);
+  else if (w.endsWith('ed') && w.length > 4) w = w.slice(0, -2);
+  else if (w.endsWith('ly') && w.length > 4) w = w.slice(0, -2);
+
+  if (w.length > 3 && /([bcdfghjklmnpqrstvwxyz])\1$/.test(w) && !/(ss|ll|zz)$/.test(w)) {
+    w = w.slice(0, -1);
+  }
+  return w;
+}
+
 export interface PreprocessTextOptions {
   lowercase: boolean;
+  removeAccents?: boolean;
+  parseHtml?: boolean;
   removeUrls: boolean;
   removeNumbers: boolean;
   stripKoParticles?: boolean;
-  tokenizer: 'word' | 'whitespace' | 'regexp';
+  normalization?: 'none' | 'porter' | 'korean';
+  tokenizer: 'word' | 'whitespace' | 'regexp' | 'word_punct';
   regexpPattern: string;
   removeStopwords: boolean;
   language: StopwordLang;
   customStopwords: string;
   uploadedStopwords?: string[];
+  filterRegexp?: string;
   minWordLength: number;
   maxTokens: number;
   minDocFreq?: number;
+  maxDocFreqPct?: number;
+  ngramMin?: number;
+  ngramMax?: number;
 }
 
 export function extractDocText(table: DataTable, rowIndex: number): string {
@@ -104,46 +137,98 @@ export function preprocessCorpus(table: DataTable, opts: PreprocessTextOptions):
     rx = /[가-힣a-zA-Z0-9]+/gu;
   }
 
+  let filterRx: RegExp | null = null;
+  if (opts.filterRegexp && opts.filterRegexp.trim()) {
+    try {
+      filterRx = new RegExp(opts.filterRegexp.trim(), 'i');
+    } catch {
+      filterRx = null;
+    }
+  }
+
+  const normMode = opts.normalization || (opts.stripKoParticles ? 'korean' : 'none');
+  const ngramMin = Math.max(1, Math.min(3, opts.ngramMin ?? 1));
+  const ngramMax = Math.max(ngramMin, Math.min(3, opts.ngramMax ?? 1));
+
   let allDocTokens: string[][] = [];
-  const globalCounts = new Map<string, number>();
-  const docFreqs = new Map<string, number>();
 
   for (let i = 0; i < out.rows.length; i++) {
     let text = extractDocText(out, i);
+    if (opts.parseHtml) {
+      text = text.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>');
+    }
     if (opts.removeUrls) text = text.replace(/https?:\/\/\S+/gi, ' ');
+    if (opts.removeAccents) {
+      text = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
     if (opts.lowercase) text = text.toLowerCase();
     if (opts.removeNumbers) text = text.replace(/\d+/g, ' ');
 
     let tokens: string[] = [];
     if (opts.tokenizer === 'whitespace') {
       tokens = text.split(/\s+/).filter(Boolean);
+    } else if (opts.tokenizer === 'word_punct') {
+      tokens = text.match(/[가-힣a-zA-Z0-9]+|[^\s가-힣a-zA-Z0-9]/gu) || [];
     } else if (opts.tokenizer === 'regexp') {
       tokens = text.match(rx) || [];
     } else {
       tokens = text.match(/[가-힣a-zA-Z]+/gu) || [];
     }
 
-    if (opts.stripKoParticles) {
+    if (normMode === 'korean') {
       tokens = tokens.map(stripKoreanParticle);
+    } else if (normMode === 'porter') {
+      tokens = tokens.map(porterLightStem);
     }
 
-    tokens = tokens.filter((tk) => tk.length >= (opts.minWordLength || 1) && !isStopword(tk));
-    allDocTokens.push(tokens);
+    // Filter tokens
+    tokens = tokens.filter((tk) => {
+      if (tk.length < (opts.minWordLength || 1)) return false;
+      if (isStopword(tk)) return false;
+      if (filterRx && filterRx.test(tk)) return false;
+      return true;
+    });
 
-    const seenInDoc = new Set<string>();
-    for (const tk of tokens) {
+    // Generate N-grams if enabled
+    if (ngramMax > 1) {
+      const ngrams: string[] = [];
+      for (let n = ngramMin; n <= ngramMax; n++) {
+        for (let k = 0; k + n <= tokens.length; k++) {
+          ngrams.push(tokens.slice(k, k + n).join(' '));
+        }
+      }
+      tokens = ngrams;
+    }
+
+    allDocTokens.push(tokens);
+  }
+
+  // Compute global counts & doc frequencies after filtering/ngrams
+  const globalCounts = new Map<string, number>();
+  const docFreqs = new Map<string, number>();
+  for (const tks of allDocTokens) {
+    const seen = new Set<string>();
+    for (const tk of tks) {
       globalCounts.set(tk, (globalCounts.get(tk) || 0) + 1);
-      if (!seenInDoc.has(tk)) {
-        seenInDoc.add(tk);
+      if (!seen.has(tk)) {
+        seen.add(tk);
         docFreqs.set(tk, (docFreqs.get(tk) || 0) + 1);
       }
     }
   }
 
-  // Min document frequency filter
+  // Document frequency filter (min DF count & max DF %)
+  const N = Math.max(1, allDocTokens.length);
   const minDf = Math.max(1, opts.minDocFreq || 1);
-  if (minDf > 1) {
-    allDocTokens = allDocTokens.map((tks) => tks.filter((tk) => (docFreqs.get(tk) || 0) >= minDf));
+  const maxDfPct = Math.min(100, Math.max(1, opts.maxDocFreqPct ?? 100));
+  const maxDf = Math.max(1, Math.floor((N * maxDfPct) / 100));
+  if (minDf > 1 || maxDfPct < 100) {
+    allDocTokens = allDocTokens.map((tks) =>
+      tks.filter((tk) => {
+        const df = docFreqs.get(tk) || 0;
+        return df >= minDf && df <= maxDf;
+      })
+    );
   }
 
   // Keep top N most frequent tokens if configured
@@ -157,7 +242,17 @@ export function preprocessCorpus(table: DataTable, opts: PreprocessTextOptions):
     allDocTokens = allDocTokens.map((tks) => tks.filter((tk) => topSet.has(tk)));
   }
 
+  const totalTokens = allDocTokens.reduce((s, a) => s + a.length, 0);
+  const uniqueSet = new Set<string>();
+  for (const a of allDocTokens) for (const tk of a) uniqueSet.add(tk);
+
   out.tokens = allDocTokens;
+  (out as any)._textStats = {
+    docs: allDocTokens.length,
+    totalTokens,
+    uniqueTypes: uniqueSet.size,
+    sampleTokens: (allDocTokens[0] || []).slice(0, 14),
+  };
   return out;
 }
 
@@ -307,10 +402,12 @@ export function computeBagOfWords(table: DataTable, opts: BagOfWordsOptions): Ba
   return { table: out, terms };
 }
 
-export function computeWordFrequencies(table: DataTable, weightMode: 'auto' | 'count' | 'tfidf' = 'auto'): WordFreqItem[] {
-  // If coming from Bag of Words and weightMode is 'auto', use exact BoW weights!
+export function computeWordFrequencies(table: DataTable): WordFreqItem[] {
+  // Authentic Orange3 behavior:
+  // If connected from Bag of Words, display BoW weights (e.g. TF-IDF).
+  // Otherwise display raw word counts from Corpus / Preprocess Text!
   const precomputed = (table as any)._bowTerms as WordFreqItem[] | undefined;
-  if (weightMode === 'auto' && precomputed && precomputed.length > 0) {
+  if (precomputed && precomputed.length > 0) {
     return precomputed;
   }
 
@@ -335,10 +432,9 @@ export function computeWordFrequencies(table: DataTable, weightMode: 'auto' | 'c
     for (const tf of v.docTf.values()) {
       tfidfSum += tf * idf;
     }
-    const useTfidf = weightMode === 'tfidf';
     return {
       word,
-      weight: useTfidf ? Number(tfidfSum.toFixed(2)) : v.count,
+      weight: v.count,
       count: v.count,
       df,
       idf: Number(idf.toFixed(3)),
